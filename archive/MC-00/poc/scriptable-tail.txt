@@ -1,0 +1,37 @@
+// Install as Milad-MC00. Test only. Never use real appointment data.
+const fm=FileManager.local();
+const path=fm.joinPath(fm.documentsDirectory(),'milad-mc00-v1.json');
+const read=()=>fm.fileExists(path)?MC.decode(fm.readString(path)):null;
+function widget(p,error){
+ const w=new ListWidget(), q=MC.projection(p,Date.now());
+ const colors={gold:['#101C32','#D4AF70'],indigo:['#17152F','#AA9DFA'],emerald:['#102B27','#C9A568']};
+ const [bg,accent]=colors[q.theme]; w.backgroundColor=new Color(bg);
+ function line(s,size,color){const t=w.addText(s);t.font=Font.boldSystemFont(size);t.textColor=new Color(color);t.rightAlignText();t.minimumScaleFactor=.65;}
+ line('ميلاد | اختبار',15,accent);w.addSpacer(6);
+ if(q.mode==='both'||q.mode==='hijri')line(q.hijri,16,'#FFFFFF');
+ if(q.mode==='both'||q.mode==='gregorian')line(q.gregorian,14,'#FFFFFF');
+ if(q.mode==='both'||q.mode==='countdown')line(q.days===null?'لا موعد تجريبي':q.days===0?'الموعد اليوم':q.days>0?'متبقٍ '+q.days+' يوم':'مضى '+Math.abs(q.days)+' يوم',15,accent);
+ w.addSpacer(5);line(error?'تعذر قراءة البيانات':q.rev?'نسخة '+String(q.rev).slice(-6):'بانتظار المزامنة',10,'#FFFFFF');
+ w.refreshAfterDate=new Date(Date.now()+60*1000);return w;
+}
+const io={
+ pending:()=>Notification.allPending(),
+ remove:ids=>Notification.removePending(ids),
+ schedule:async(id,p)=>{const n=new Notification();n.identifier=id;n.title='ميلاد | MC-00';n.body='إشعار تجريبي '+String(p.rev).slice(-6);n.sound='default';n.userInfo={rev:p.rev,at:p.reminder};n.setTriggerDate(new Date(p.reminder));await n.schedule();},
+ save:async raw=>{fm.writeString(path,raw);if(fm.readString(path)!==raw)throw Error('SAVE_FAILED');}
+};
+async function main(){
+ if(config.runsInWidget){let p=null,err=false;try{p=read();}catch{err=true;}Script.setWidget(widget(p,err));return;}
+ const params=args.queryParameters||{};
+ let raw=params.payload;
+ if(params.mode==='clipboard')raw=Pasteboard.pasteString();
+ if(raw===undefined||raw===null){await widget(read(),false).presentMedium();return;}
+ let ack;
+ try {const p=MC.decode(raw), old=read();ack=await MC.reconcile(p,old,io,Date.now());}
+ catch(e){ack={v:1,status:'error',code:String(e.message||e).slice(0,100)};}
+ const a=new Alert();a.title=ack.status==='ok'?'تم التحقق من المزامنة':'تعذرت المزامنة';
+ a.message=ack.status==='ok'?'الإشعارات المعلقة: '+ack.pending+'\nانسخ التأكيد وعد إلى صفحة الاختبار.':ack.code;
+ a.addAction('نسخ النتيجة');a.addCancelAction('إغلاق');
+ if(await a.presentAlert()===0)Pasteboard.copyString(JSON.stringify(ack));
+}
+try{await main();}finally{Script.complete();}

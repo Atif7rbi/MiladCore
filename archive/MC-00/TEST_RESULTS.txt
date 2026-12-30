@@ -1,0 +1,32 @@
+✔ actual Scriptable adapter handles launch, persists snapshot, returns receipt, renders widget (35.325679ms)
+✔ clipboard path, edit, retry, delete; no duplicate (1.69809ms)
+✔ malformed and unsupported version do not modify saved file (0.886732ms)
+✔ corrupt storage gives widget warning; refuses mutation (1.42708ms)
+✔ service worker install/activate and cached offline fetch, actual worker code mock (5.512644ms)
+✔ create and read back pending (4.277554ms)
+✔ same revision leaves notification unchanged (1.235851ms)
+✔ modify replaces and verifies one pending (1.556736ms)
+✔ cancel reminder but keep event (0.709283ms)
+✔ delete and retry; unrelated notification retained (1.012453ms)
+✔ expired resend does not recreate (1.103951ms)
+✔ stale and conflicting revisions rejected (1.477576ms)
+✔ reject malformed (0.263038ms)
+✔ reject version (2.114481ms)
+✔ reject unknown field (0.562281ms)
+✔ reject invalid date (0.214184ms)
+✔ reject invalid enum (0.149176ms)
+✔ reject reminder after target (0.126371ms)
+✔ reject oversize (0.211771ms)
+✔ near-due new request rejected without changes (0.490352ms)
+✔ verification failure prevents save (0.590674ms)
+✔ saving failure retry repairs without duplicate (1.325556ms)
+✔ Riyadh civil day boundary and widget themes/modes (40.058443ms)
+✔ ack revision mismatch fails (0.714672ms)
+ℹ tests 24
+ℹ suites 0
+ℹ pass 24
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 333.422698

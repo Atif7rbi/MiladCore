@@ -1,0 +1,13 @@
+const {chromium}=require('playwright'),assert=require('node:assert/strict'),cp=require('node:child_process');
+(async()=>{const server=cp.spawn('python',['-m','http.server','18761','--bind','127.0.0.1','--directory',require('node:path').resolve(__dirname,'../poc')],{stdio:'ignore'});let browser;try{
+ await new Promise(r=>setTimeout(r,500));browser=await chromium.launch({executablePath:'/usr/bin/chromium',args:['--no-sandbox']});
+ const ctx=await browser.newContext({viewport:{width:375,height:812}});const page=await ctx.newPage();let errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.goto('http://127.0.0.1:18761/');await page.locator('#offline').filter({hasText:'اكتمل'}).waitFor();await page.evaluate(async()=>{await navigator.serviceWorker.ready; if(!navigator.serviceWorker.controller)await new Promise(r=>navigator.serviceWorker.addEventListener('controllerchange',r,{once:true}));});
+ await page.locator('#save').click();let raw=await page.locator('#payload').inputValue();let p=JSON.parse(raw);assert.equal(p.v,1);assert.ok((await page.locator('#launch').getAttribute('href')).startsWith('scriptable:///run?'));
+ await page.locator('#receipt').fill(JSON.stringify({v:1,rev:p.rev,status:'ok',pending:1,at:p.reminder}));await page.locator('#verify').click();assert.match(await page.locator('#status').textContent(),/آخر تأكيد/);
+ await ctx.setOffline(true); await page.reload();assert.equal(await page.locator('#payload').inputValue(),raw);assert.match(await page.locator('#status').textContent(),/آخر تأكيد/);
+ await page.locator('#theme').selectOption('emerald');await page.locator('#mode').selectOption('countdown');await page.locator('#save').click();let q=JSON.parse(await page.locator('#payload').inputValue());assert.ok(q.rev>p.rev);assert.equal(q.theme,'emerald');assert.equal(q.mode,'countdown');assert.match(await page.locator('#status').textContent(),/بانتظار/);
+ await page.locator('#cancelReminder').click();assert.equal(JSON.parse(await page.locator('#payload').inputValue()).reminder,null);await page.locator('#del').click();assert.equal(JSON.parse(await page.locator('#payload').inputValue()).target,null);
+ for(const width of [320,375,390,414,430]){await page.setViewportSize({width,height:812});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));}
+ assert.deepEqual(errors,[]); console.log('PASS: browser offline shell/cache, persistent payload/ack, edit, cancellation/deletion, 5 viewports, no JS errors; ACK simulated, no iOS.');
+ }finally{await browser?.close();server.kill();}})().catch(e=>{console.error(e);process.exitCode=1});
