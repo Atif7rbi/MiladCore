@@ -12,3 +12,35 @@ export const saveBridge=p=>execute('settings','readwrite',s=>s.put(p,'bridge'));
 
 export const getRelay=()=>execute('settings','readonly',s=>s.get('relay'));
 export const saveRelay=value=>execute('settings','readwrite',s=>s.put(value,'relay'));
+
+export const getProfile=()=>execute('settings','readonly',s=>s.get('profile'));
+export const saveProfile=value=>execute('settings','readwrite',s=>s.put(value,'profile'));
+
+// One transaction keeps the profile, credentials and appointments together on restore.
+export async function restoreProfile({profile,events,preferences,bridge,relay}){
+ const database=await db();
+ return new Promise((resolve,reject)=>{
+  const tx=database.transaction(['settings','events'],'readwrite');
+  tx.oncomplete=()=>resolve();
+  tx.onabort=()=>reject(tx.error||Error('تعذرت استعادة النسخة.'));
+  try{
+   const store=tx.objectStore('events');
+   const settings=tx.objectStore('settings');
+   store.clear();
+   for(const event of events)store.put(event);
+   settings.put(profile,'profile');
+   settings.put(preferences,'preferences');
+   settings.put(bridge,'bridge');
+   if(relay)settings.put(relay,'relay');
+   else settings.delete('relay');
+   settings.delete('updateDraft');
+  }catch(error){
+   tx.abort();
+   reject(error);
+  }
+ });
+}
+
+export const saveUpdateDraft=draft=>execute('settings','readwrite',s=>s.put(draft,'updateDraft'));
+export const getUpdateDraft=()=>execute('settings','readonly',s=>s.get('updateDraft'));
+export const clearUpdateDraft=()=>execute('settings','readwrite',s=>s.delete('updateDraft'));

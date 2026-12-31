@@ -3,6 +3,8 @@ import * as D from './date.mjs';
 import * as DB from './db.mjs';
 import * as B from './bridge.mjs';
 import * as S from './saudi.mjs';
+import {makeBackup,parseBackup} from './backup.mjs';
+import {VERSION,checkRelease,applyRelease} from './update.mjs';
 const $=id=>document.getElementById(id), main=$('main'), dialog=$('dialog');
 const icons={
  home:'<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/>',
@@ -36,7 +38,7 @@ const arab=()=>prefs.numbering==='arab';
 const fd=(s,cal='gregory',opts)=>D.formatDate(s,arab(),cal,opts);
 const now=()=>D.today();
 const liveEvents=()=>events.filter(e=>!e.archived);
-const isUpcoming=e=>D.diff(now(),e.date)>=0;
+const isUpcoming=B.isUpcoming;
 const upcoming=()=>liveEvents().filter(isUpcoming).sort((a,b)=>(a.date+(a.time||'00:00')).localeCompare(b.date+(b.time||'00:00')));
 const nextEvent=()=>upcoming()[0];
 let toastTimer;function toast(s){$('toast').textContent=s;$('toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('show'),3400)}
@@ -45,13 +47,31 @@ async function changePrefs(patch){const old=prefs;prefs={...prefs,...patch};appl
 const nav=[['home','الرئيسية'],['calendar','التقويم'],['tools','الأدوات'],['events','المواعيد'],['settings','الإعدادات']];
 function showTab(t){if(!nav.some(n=>n[0]===t))return;tab=t;render();window.scrollTo(0,0)}
 let relay=null, relayRequested=false, relayRunning=false, relayTimer, relayStatus='بانتظار إرسال القائمة';
+let profile=null,linkPending=false,restoring=false;
+const buttonTimers=new WeakMap();
+function buttonResult(selector,message){
+ const button=document.querySelector(selector);
+ if(!button)return;
+ clearTimeout(buttonTimers.get(button));
+ button.dataset.label??=button.textContent;
+ button.textContent=message;
+ button.classList.add('confirmed');
+ buttonTimers.set(button,setTimeout(()=>{
+  button.textContent=button.dataset.label;
+  button.classList.remove('confirmed');
+ },4000));
+}
 function reportRelay(status){
  relayStatus=status;
  const label=$('bridge-status');
+ const state=$('relay-state');
+ const profileLink=$('profile-link');
+ if(profileLink)profileLink.textContent=relay?.sent&&!linkPending?'✓ تم الربط':status;
+ if(state)state.textContent=relay?.sent&&!relay.writer?.previous&&!linkPending?'✓ تم الربط بالخادم':status;
  if(label&&dialog.open)label.textContent=status;
 }
 function queueRelay(){
- if(!relay||!storageReady)return;
+ if(!relay||!storageReady||restoring)return;
  relayRequested=true;
  if(!relayRunning)void flushRelay();
 }
@@ -64,16 +84,16 @@ async function flushRelay(){
   while(relayRequested){
    relayRequested=false;
    const current=await DB.listEvents();
-   const projected=B.projection(current,prefs,bridge);
+   const projected=B.hostedProjection(current,prefs,bridge,relay.includeTitles);
    const signature=JSON.stringify(projected);
-   if(relay.sent===signature){reportRelay('القائمة وصلت إلى الخادم');continue;}
+   if(relay.sent===signature&&!relay.writer?.previous){reportRelay('القائمة وصلت إلى الخادم');continue;}
    reportRelay('جارٍ إرسال القائمة إلى الخادم');
    if(relay.draft?.signature!==signature){
     relay.draft={signature,payload:{v:2,client:bridge.client,
      rev:Math.max(Date.now(),(relay.draft?.payload.rev??0)+1,(bridge.last?.payload.rev??0)+1),...projected}};
     await DB.saveRelay(relay);
    }
-   try{await publishSnapshot(relay.draft.payload,relay.key);}
+   try{await publishSnapshot(relay.draft.payload,relay.key,fetch,relay.writer);}
    catch(error){
     if(error.serverRevision&&error.serverRevision>=relay.draft.payload.rev){
      relay.draft.payload.rev=error.serverRevision+1;
@@ -82,11 +102,21 @@ async function flushRelay(){
     throw error;
    }
    relay.sent=signature;
+   if(relay.writer)delete relay.writer.previous;
    await DB.saveRelay(relay);
+   if(linkPending){linkPending=false;buttonResult('[data-link-relay]','✓ تم الربط');}
    reportRelay('القائمة وصلت إلى الخادم؛ يتلقاها الودجت عند تحديثه');
   }
  }catch(error){
   relayRequested=true;
+  if(error.permanent){
+   relayRequested=false;
+   linkPending=false;
+   relay.sent=null;
+   reportRelay(error.message);
+   await DB.saveRelay(relay);
+   return;
+  }
   reportRelay(error.message||'تعذر الإرسال؛ ستُعاد المحاولة');
   relayTimer=setTimeout(()=>{if(document.visibilityState==='visible')void flushRelay();},30000);
  }finally{relayRunning=false;}
@@ -94,12 +124,14 @@ async function flushRelay(){
 window.addEventListener('online',queueRelay);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')queueRelay()});
 function relaySetup(){
- const status=relay?'الربط مفعّل. يُرسَل التغيير تلقائيًا بعد الحفظ.':'أدخل مفتاح الإرسال المخصص لميلاد من استضافتك.';
- return '<details class="bridge-setup"><summary>ربط الودجت عبر الخادم</summary><p>'+status+'</p>'+
+ const status=relay?.sent&&!relay.writer?.previous?'✓ تم الربط بالخادم':relay?relayStatus:'أدخل مفتاح الإرسال المخصص لميلاد من استضافتك.';
+ return '<details class="bridge-setup"><summary>ربط الودجت عبر الخادم</summary><p id="relay-state" aria-live="polite">'+status+'</p>'+
   '<label class="field" for="relay-write">مفتاح الإرسال</label><input type="password" id="relay-write" autocomplete="off" maxlength="64" dir="ltr">'+
   '<button class="btn alt block" data-link-relay>ربط ميلاد بالخادم</button>'+
-  '<label class="field" for="relay-read">مفتاح القراءة للودجت</label><input type="password" id="relay-read" autocomplete="off" maxlength="64" dir="ltr">'+
-  '<button class="btn alt block" data-copy-relay>نسخ سكربت الودجت المرتبط</button>'+
+  (relay?'<label class="check-row"><input type="checkbox" id="relay-titles" '+(relay.includeTitles?'checked':'')+'><span>إرسال أسماء المواعيد إلى الخادم لعرضها عند فتح الإشعار (يتطلب تحديث Milad-Hosting أولًا)</span></label>':'')+
+  (relay?.readKey?'<p class="muted">✓ مفتاح القراءة محفوظ في ملفك الشخصي.</p>':'<label class="field" for="relay-read">مفتاح القراءة للودجت</label><input type="password" id="relay-read" autocomplete="off" maxlength="64" dir="ltr">')+
+  (relay&&relay.copiedVersion!==VERSION?'<p class="muted">انسخ السكربت المحدّث والصقه في Milad-Hosting لاستخدام هذا الإصدار.</p>':'')+
+  '<button class="btn alt block" data-copy-relay>نسخ السكربت المحدّث</button>'+
   '<textarea id="relay-fallback" hidden readonly dir="ltr" aria-label="سكريبت الودجت المربوط"></textarea><a class="text-btn" href="scriptable:///run?scriptName=Milad-Hosting&amp;mode=diagnose">فحص الجدولة في Scriptable</a></details>';
 }
 function bridgeStatus(){if(relay)return relayStatus;try{const d=B.projection(events,prefs,bridge);return bridge.ack?.status==='ok'&&B.matchesSnapshot(bridge,d)&&bridge.ack.rev===bridge.last.payload.rev?'تمت المزامنة':bridge.attempt===bridge.last?.payload.rev&&B.matchesSnapshot(bridge,d)?'البيانات جاهزة؛ بانتظار تأكيد Scriptable':'بانتظار المزامنة'}catch{return 'يلزم مراجعة التذكيرات'}}
@@ -107,7 +139,7 @@ function sectionTitle(title,action='',label=''){return '<div class="section-titl
 function heading(h,p=''){return '<div class="screen-heading"><h1>'+h+'</h1>'+(p?'<div class="muted">'+p+'</div>':'')+'</div>'}
 function empty(h,p,action=''){return '<div class="card empty"><div class="symbol">'+icon('calendar')+'</div><h3>'+h+'</h3><p>'+p+'</p>'+action+'</div>'}
 function countdown(date){const n=D.diff(now(),date);return n===0?'اليوم':n===1?'غدًا':n<0?'منذ '+num(-n)+' يوم':num(n)+' يوم'}
-function eventCard(e,controls=false){const d=D.parse(e.date),mon=fd(e.date,'gregory',{month:'short'});return '<div class="card"><div class="event-row"><div class="date-pill"><b>'+num(d.getUTCDate())+'</b><small>'+esc(mon)+'</small></div><div class="event-info"><h3>'+esc(e.title)+'</h3><p>'+esc(e.category)+' · '+esc(fd(e.date,'islamic-umalqura'))+(e.time?' · '+esc(e.time):'')+((e.reminders||[]).length?' · '+num(e.reminders.length)+' تذكير':'')+'</p>'+(e.notes?'<p>'+esc(e.notes)+'</p>':'')+'</div><span class="count">'+countdown(e.date)+'</span></div>'+(controls?'<div class="toolbar" style="margin-top:12px"><button class="text-btn" data-edit="'+esc(e.id)+'">'+icon('edit')+' تعديل</button><button class="text-btn" data-archive="'+esc(e.id)+'">'+(e.archived?'استعادة':'أرشفة')+'</button><button class="text-btn" data-delete="'+esc(e.id)+'" style="color:var(--danger)">'+icon('trash')+' حذف</button></div>':'')+'</div>'}
+function eventCard(e,controls=false){const d=D.parse(e.date),mon=fd(e.date,'gregory',{month:'short'});return '<div class="card"><div class="event-row"><div class="date-pill"><b>'+num(d.getUTCDate())+'</b><small>'+esc(mon)+'</small></div><div class="event-info"><h3>'+esc(e.title)+'</h3><p>'+esc(e.category)+' · '+esc(fd(e.date,'islamic-umalqura'))+(e.time?' · '+esc(e.time):'')+((e.reminders||[]).length?' · '+num(e.reminders.length)+' تذكير':'')+'</p>'+(e.notes?'<p>'+esc(e.notes)+'</p>':'')+'</div><span class="count">'+(isUpcoming(e)?countdown(e.date):'انتهى')+'</span></div>'+(controls?'<div class="toolbar" style="margin-top:12px"><button class="text-btn" data-edit="'+esc(e.id)+'">'+icon('edit')+' تعديل</button><button class="text-btn" data-archive="'+esc(e.id)+'">'+(e.archived?'استعادة':'أرشفة')+'</button><button class="text-btn" data-delete="'+esc(e.id)+'" style="color:var(--danger)">'+icon('trash')+' حذف</button></div>':'')+'</div>'}
 function home(){const t=now(), h=fd(t,'islamic-umalqura'),g=fd(t),weekday=fd(t,'gregory',{weekday:'long'}),next=nextEvent();return '<section class="hero"><div class="hero-top"><span class="hero-tag">'+icon('moon')+' اليوم في ميلاد</span><span class="hero-day">'+esc(weekday)+'</span></div><h1>'+esc(prefs.primary==='hijri'?h:g)+'</h1><div class="greg">'+esc(prefs.primary==='hijri'?g:h)+'</div><div class="hero-foot"><span>'+icon('clock')+' حسب توقيت الرياض</span><button data-tab="calendar">عرض التقويم</button></div></section>'+
 sectionTitle('وصول سريع')+'<div class="quick-grid">'+[['conversion','تحويل التاريخ','data-tool="convert"'],['duration','حساب المدة','data-tool="duration"'],['plus','إضافة موعد','data-add'],['bell','التذكيرات','data-bridge']].map(([i,l,a])=>'<button class="quick" '+a+'><span class="symbol">'+icon(i)+'</span>'+l+'</button>').join('')+'</div>'+
 sectionTitle('موعدك القادم','data-tab="events"','عرض الكل')+(next?eventCard(next):empty('لا مواعيد قادمة','أضف موعدك الأول ليظهر العدّاد هنا.','<button class="btn alt" data-add style="margin-top:14px">'+icon('plus')+' إضافة موعد</button>'))+
@@ -167,12 +199,87 @@ function calculate(){
  }
  $('cal-result').innerHTML=resultCard(label,content,sub);$('cal-result').scrollIntoView({behavior:'smooth',block:'start'});return copy;
 }
-function eventsScreen(){let list=events.filter(e=>eventFilter==='archive'?e.archived:!e.archived&&(eventFilter==='all'||(eventFilter==='upcoming'?isUpcoming(e):!isUpcoming(e)))).filter(e=>!eventSearch||[e.title,e.notes,e.category].join(' ').includes(eventSearch)).sort((a,b)=>a.date.localeCompare(b.date));return heading('المواعيد','مواعيدك الشخصية محفوظة محليًا على هذا الجهاز')+'<button class="btn block" data-add>'+icon('plus')+' موعد جديد</button><div class="seg" style="margin-top:14px">'+[['upcoming','القادمة'],['past','المنقضية'],['all','الكل'],['archive','الأرشيف']].map(([k,l])=>'<button data-filter="'+k+'" class="'+(k===eventFilter?'active':'')+'">'+l+'</button>').join('')+'</div><input type="search" id="event-search" placeholder="ابحث في المواعيد…" aria-label="البحث في المواعيد" style="margin:13px 0" value="'+esc(eventSearch)+'"><div id="event-list">'+(list.length?list.map(e=>eventCard(e,true)).join(''):empty('لا مواعيد في هذه القائمة','جرّب تصنيفًا آخر أو أنشئ موعدًا.'))+'</div><div class="card"><div class="setting-row"><span>التذكيرات والودجت</span><small>'+esc(bridgeStatus())+'</small></div><button class="btn alt block" data-bridge>إدارة المزامنة</button></div><p class="notice">المواعيد غير متكررة في هذه النسخة. يُطلب تحديث التذكيرات تلقائيًا عند تغيّر الجدولة بعد الربط.</p>'}
-function settings(){return heading('الإعدادات','تخصيص تجربة ميلاد بما يناسبك')+'<section class="card"><h2 class="settings-title">الهوية البصرية</h2><div class="theme-grid">'+[['gold','ذهبي ليلي','#101c32','#d4af70'],['indigo','نيلي ملكي','#17152f','#aa9dfa'],['emerald','زمردي','#102b27','#c9a568']].map(([k,l,bg,a])=>'<button class="theme-choice '+(prefs.theme===k?'active':'')+'" data-theme="'+k+'"><span class="swatch" style="background:'+bg+';--swatch:'+a+'"></span>'+l+'</button>').join('')+'</div><h3 style="font-size:15px;margin:18px 0 8px">المظهر</h3><div class="seg">'+[['light','فاتح'],['dark','ليلي'],['system','تلقائي']].map(([k,l])=>'<button class="'+(prefs.appearance===k?'active':'')+'" data-appearance="'+k+'">'+l+'</button>').join('')+'</div></section><section class="card"><h2 class="settings-title">التقويم والأرقام</h2><label class="setting-row">التقويم الأساسي<select id="primary"><option value="hijri" '+(prefs.primary==='hijri'?'selected':'')+'>الهجري</option><option value="gregory" '+(prefs.primary==='gregory'?'selected':'')+'>الميلادي</option></select></label><label class="setting-row">الأرقام<select id="numbering"><option value="arab" '+(arab()?'selected':'')+'>١٢٣</option><option value="latn" '+(!arab()?'selected':'')+'>123</option></select></label><label class="setting-row">بداية الأسبوع<select id="firstDay">'+[0,6,1].map(n=>'<option value="'+n+'" '+(prefs.firstDay===n?'selected':'')+'>'+weekdays[n]+'</option>').join('')+'</select></label></section><section class="card"><h2 class="settings-title">الودجات والإشعارات</h2><p class="muted">خصّص الودجت وجدول تذكيرات مواعيدك عبر Scriptable على هذا الجهاز.</p><button class="btn alt block" data-bridge>'+icon('bell')+' إدارة الودجات والإشعارات</button></section><section class="card"><h2 class="settings-title">حول ميلاد</h2><div class="setting-row"><span>الإصدار</span><span class="badge-label">معاينة 0.5.1</span></div><div class="setting-row"><span>التخزين</span><small>'+(storageReady?'IndexedDB محلي':'التخزين غير متاح')+'</small></div><div class="setting-row"><span>الاتصال</span><small id="offline-status">'+esc(offlineState)+'</small></div><p class="muted">هذه نسخة تطويرية وليست الإصدار النهائي. النسخ الاحتياطي والتكرار والتحقق الشامل من التقويم غير مكتملة. استخدم بيانات تجريبية فقط حتى اعتماد الاستعادة.</p></section>'}
-function openEvent(id,date){const e=id?events.find(x=>x.id===id):null;const d=e?.date||date||now();lastDialog=e?.id||null;$('dialog-body').innerHTML='<div class="dialog-head"><h2>'+(e?'تعديل الموعد':'موعد جديد')+'</h2><button type="button" data-close aria-label="إغلاق">×</button></div><form id="event-form"><label class="field" for="ev-title">اسم الموعد</label><input id="ev-title" maxlength="100" required placeholder="مثال: تجديد الهوية" value="'+esc(e?.title)+'">'+dateInput('ev-date','التاريخ الميلادي',d)+'<label class="field" for="ev-time">الوقت (اختياري)</label><input type="time" id="ev-time" value="'+esc(e?.time)+'"><label class="field" for="ev-cat">التصنيف</label><select id="ev-cat">'+categories.map(c=>'<option '+(c===e?.category?'selected':'')+'>'+c+'</option>').join('')+'</select><label class="field" for="ev-notes">ملاحظات (اختياري)</label><textarea id="ev-notes" maxlength="300" placeholder="ملاحظات الموعد">'+esc(e?.notes)+'</textarea><fieldset class="reminder-options"><legend>التذكيرات</legend><p class="muted">وقت الموعد غير المحدد: 9 صباحًا بتوقيت الرياض. اختر التذكيرات المطلوبة؛ تُطلب المزامنة تلقائيًا بعد الحفظ عند الربط.</p>'+B.OFFSETS.map(o=>'<label class="check-row"><input type="checkbox" name="reminder-offset" value="'+o.v+'" '+((e?.reminders||[]).includes(o.v)?'checked':'')+'><span>'+o.l+'</span></label>').join('')+'</fieldset><p class="muted">يُحفظ موعد ميلادي غير متكرر في هذه المعاينة.</p><button class="btn block" type="submit">'+icon('check')+' حفظ الموعد</button><p id="event-error" class="error"></p></form>';dialog.showModal()}
+function eventList(){
+ let list=events.filter(e=>eventFilter==='archive'?e.archived:!e.archived&&(eventFilter==='all'||(eventFilter==='upcoming'?isUpcoming(e):!isUpcoming(e)))).filter(e=>!eventSearch||[e.title,e.notes,e.category].join(' ').includes(eventSearch)).sort((a,b)=>a.date.localeCompare(b.date));
+ return (list.length?list.map(e=>eventCard(e,true)).join(''):empty('لا مواعيد في هذه القائمة','جرّب تصنيفًا آخر أو أنشئ موعدًا.'));
+}
+function eventsScreen(){return heading('المواعيد','مواعيدك الشخصية محفوظة محليًا على هذا الجهاز')+'<button class="btn block" data-add>'+icon('plus')+' موعد جديد</button><div class="seg" style="margin-top:14px">'+[['upcoming','القادمة'],['past','المنقضية'],['all','الكل'],['archive','الأرشيف']].map(([k,l])=>'<button data-filter="'+k+'" class="'+(k===eventFilter?'active':'')+'">'+l+'</button>').join('')+'</div><input type="search" id="event-search" placeholder="ابحث في المواعيد…" aria-label="البحث في المواعيد" style="margin:13px 0" value="'+esc(eventSearch)+'"><div id="event-list">'+eventList()+'</div><div class="card"><div class="setting-row"><span>التذكيرات والودجت</span><small>'+esc(bridgeStatus())+'</small></div><button class="btn alt block" data-bridge>إدارة المزامنة</button></div><p class="notice">المواعيد غير متكررة في هذه النسخة. يُطلب تحديث التذكيرات تلقائيًا عند تغيّر الجدولة بعد الربط.</p>'}
+function profileSettings(){
+ const stamp=profile?.backupAt?new Intl.DateTimeFormat('ar-SA-u-ca-gregory',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Riyadh'}).format(profile.backupAt):'لم تُحفظ نسخة بعد';
+ return '<section class="card"><h2 class="settings-title">الملف الشخصي</h2>'+
+  '<label class="field" for="profile-name">الاسم</label><input id="profile-name" maxlength="60" value="'+esc(profile?.name)+'" '+(storageReady?'':'disabled')+'>'+
+  '<div class="setting-row"><span>الربط بالخادم</span><small id="profile-link">'+(relay?.sent?'✓ تم الربط':relay?'بانتظار تأكيد الربط':'غير مرتبط')+'</small></div>'+
+  '<div class="setting-row"><span>آخر نسخة احتياطية</span><small id="backup-date">'+stamp+'</small></div>'+
+  '<p class="muted">تضم النسخة المواعيد والملاحظات والإعدادات ومفاتيح الربط المحفوظة. احتفظ بها في مكان خاص.</p>'+
+  '<div class="backup-actions"><button class="btn alt" data-export>تصدير نسخة احتياطية</button><button class="btn ghost" data-import>استعادة نسخة احتياطية</button></div>'+
+  '<input type="file" id="backup-file" accept=".json,application/json" hidden></section>';
+}
+async function exportBackup(){
+ if(!storageReady||!profile)throw Error('التخزين المحلي غير متاح.');
+ if(relay?.writer?.previous)throw Error('انتظر تأكيد نقل الربط قبل تصدير نسخة جديدة.');
+ const backup=makeBackup({profile,events,preferences:prefs,bridge,relay},location.origin);
+ const file=new File([JSON.stringify(backup)],'Milad-'+now()+'.json',{type:'application/json'});
+ let shared=false;
+ if(navigator.canShare?.({files:[file]})){
+  try{await navigator.share({files:[file]});shared=true}
+  catch(error){if(error.name==='AbortError')return}
+ }
+ if(!shared){
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(file);
+  a.download=file.name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+ }
+ profile={...profile,backupAt:backup.createdAt};
+ await DB.saveProfile(profile);
+ render();
+ buttonResult('[data-export]','✓ تم تصدير '+num(events.length)+' موعد');
+}
+async function restoreBackup(file){
+ if(!file||!storageReady||restoring)return;
+ const data=parseBackup(await file.text(),location.origin);
+ const count=num(data.events.length);
+ const transfer=data.relay?' سيتولى هذا الجهاز إرسال التعديلات عند الاتصال بالخادم.':'';
+ if(!confirm('استعادة ملف «'+data.profile.name+'» وعدد مواعيده '+count+'؟ ستُستبدل البيانات المحلية الحالية.'+transfer))return;
+ if(relayRunning)throw Error('انتظر اكتمال المزامنة ثم أعد المحاولة.');
+ restoring=true;
+ clearTimeout(relayTimer);
+ try{
+  await DB.restoreProfile(data);
+  profile=data.profile;
+  prefs=data.preferences;
+  events=data.events;
+  bridge=data.bridge;
+  relay=data.relay;
+  relayRequested=false;
+  relayStatus='بانتظار إرسال القائمة';
+  linkPending=false;
+  eventSearch='';
+  eventFilter='upcoming';
+  render();
+  buttonResult('[data-import]','✓ تمت استعادة '+count+' موعد');
+ }finally{
+  restoring=false;
+  if(relay)queueRelay();
+ }
+}
+async function renameProfile(input){
+ const name=input.value.trim();
+ if(!name){input.value=profile.name;return}
+ const next={...profile,name};
+ await DB.saveProfile(next);
+ profile=next;
+ input.value=name;
+ toast('✓ تم حفظ الاسم');
+}
+function settings(){return heading('الإعدادات','تخصيص تجربة ميلاد بما يناسبك')+profileSettings()+'<section class="card"><h2 class="settings-title">الهوية البصرية</h2><div class="theme-grid">'+[['gold','ذهبي ليلي','#101c32','#d4af70'],['indigo','نيلي ملكي','#17152f','#aa9dfa'],['emerald','زمردي','#102b27','#c9a568']].map(([k,l,bg,a])=>'<button class="theme-choice '+(prefs.theme===k?'active':'')+'" data-theme="'+k+'"><span class="swatch" style="background:'+bg+';--swatch:'+a+'"></span>'+l+'</button>').join('')+'</div><h3 style="font-size:15px;margin:18px 0 8px">المظهر</h3><div class="seg">'+[['light','فاتح'],['dark','ليلي'],['system','تلقائي']].map(([k,l])=>'<button class="'+(prefs.appearance===k?'active':'')+'" data-appearance="'+k+'">'+l+'</button>').join('')+'</div></section><section class="card"><h2 class="settings-title">التقويم والأرقام</h2><label class="setting-row">التقويم الأساسي<select id="primary"><option value="hijri" '+(prefs.primary==='hijri'?'selected':'')+'>الهجري</option><option value="gregory" '+(prefs.primary==='gregory'?'selected':'')+'>الميلادي</option></select></label><label class="setting-row">الأرقام<select id="numbering"><option value="arab" '+(arab()?'selected':'')+'>١٢٣</option><option value="latn" '+(!arab()?'selected':'')+'>123</option></select></label><label class="setting-row">بداية الأسبوع<select id="firstDay">'+[0,6,1].map(n=>'<option value="'+n+'" '+(prefs.firstDay===n?'selected':'')+'>'+weekdays[n]+'</option>').join('')+'</select></label></section><section class="card"><h2 class="settings-title">الودجات والإشعارات</h2><p class="muted">خصّص الودجت وجدول تذكيرات مواعيدك عبر Scriptable على هذا الجهاز.</p><button class="btn alt block" data-bridge>'+icon('bell')+' إدارة الودجات والإشعارات</button></section><section class="card"><h2 class="settings-title">حول ميلاد</h2><div class="setting-row"><span>الإصدار</span><span class="badge-label">معاينة '+VERSION+'</span></div><div class="setting-row"><span>التخزين</span><small>'+(storageReady?'محلي':'التخزين غير متاح')+'</small></div><div class="setting-row"><span>الاتصال</span><small id="offline-status">'+esc(offlineState)+'</small></div></section>'}
+function openEvent(id,date,draft=null){const e=draft??(id?events.find(x=>x.id===id):null);const d=draft?draft.date:e?.date||date||now();lastDialog=e?.id||null;$('dialog-body').innerHTML='<div class="dialog-head"><h2>'+(id?'تعديل الموعد':'موعد جديد')+'</h2><button type="button" data-close aria-label="إغلاق">×</button></div><form id="event-form"><label class="field" for="ev-title">اسم الموعد</label><input id="ev-title" maxlength="100" required placeholder="مثال: تجديد الهوية" value="'+esc(e?.title)+'">'+dateInput('ev-date','التاريخ الميلادي',d)+'<label class="field" for="ev-time">الوقت (اختياري)</label><input type="time" id="ev-time" value="'+esc(e?.time)+'"><label class="field" for="ev-cat">التصنيف</label><select id="ev-cat">'+categories.map(c=>'<option '+(c===e?.category?'selected':'')+'>'+c+'</option>').join('')+'</select><label class="field" for="ev-notes">ملاحظات (اختياري)</label><textarea id="ev-notes" maxlength="300" placeholder="ملاحظات الموعد">'+esc(e?.notes)+'</textarea><fieldset class="reminder-options"><legend>التذكيرات</legend><p class="muted">وقت الموعد غير المحدد: 9 صباحًا بتوقيت الرياض. اختر التذكيرات المطلوبة؛ تُطلب المزامنة تلقائيًا بعد الحفظ عند الربط.</p>'+B.OFFSETS.map(o=>'<label class="check-row"><input type="checkbox" name="reminder-offset" value="'+o.v+'" '+((e?.reminders||[]).includes(o.v)?'checked':'')+'><span>'+o.l+'</span></label>').join('')+'</fieldset><p class="muted">يُحفظ موعد ميلادي غير متكرر في هذه المعاينة.</p><button class="btn block" type="submit">'+icon('check')+' حفظ الموعد</button><p id="event-error" class="error"></p></form>';dialog.showModal()}
 const autoURL='scriptable:///run?scriptName=Milad&mode=auto';
-const scriptPath='/Milad-Scriptable.js?release=0.5.1';
-const scriptMarker='Milad companion 0.5.1';
+const scriptPath='/Milad-Scriptable.js?release='+VERSION;
+const scriptMarker='Milad companion '+VERSION;
 function startSync(snapshot,durable){
  let ready=Promise.resolve(durable).then(async()=>{bridge={...bridge,last:snapshot,attempt:null};await persistBridge();return JSON.stringify(snapshot.payload)});
  // Clipboard copy must be initiated in the user gesture; resolve bytes only after durable save.
@@ -199,8 +306,8 @@ async function persistBridge(){await DB.saveBridge(bridge)}
 function bridgeDialog(){
  if(!scriptCache)fetch(scriptPath).then(async r=>{if(r.ok&&!r.redirected){const x=await r.text();if(x.includes(scriptMarker))scriptCache=x}}).catch(()=>{});
  let projection;try{projection=B.projection(events,prefs,bridge)}catch{}
- const chosen=bridge.widgetEvent, active=upcoming().filter(e=>B.widgetExpiry(e)>Date.now());
- $('dialog-body').innerHTML='<div class="dialog-head"><h2>الودجات والإشعارات</h2><button data-close aria-label="إغلاق">×</button></div>'+relaySetup()+'<div '+(relay?'hidden':'')+'><p class="muted">المزامنة محلية عبر Scriptable. تُنقل المواعيد الزمنية والمعرفات فقط، دون الأسماء والملاحظات. يتم النقل من الحافظة، ولا تُرسل البيانات إلى خادم.</p><details class="bridge-setup"><summary>إعداد أو تحديث Scriptable (مرة واحدة)</summary><p>انسخ السكربت الجديد والصقه كاملاً بدل كود <bdi>Milad</bdi> الحالي (ليس Milad-MC00). اسم السكربت لا يتغير والودجت يبقى مرتبطًا به. ثم اضغط «تفعيل الودجت المحدّث». إذا بقي السكربت القديم فاختر «استعادة التوافق مع السكربت السابق».</p><button class="btn alt block" data-copy-script>نسخ سكربت ميلاد</button><textarea id="script-fallback" hidden readonly dir="ltr" aria-label="سكربت ميلاد"></textarea><button class="btn alt block" style="margin-top:8px" data-sync-enhanced>تفعيل الودجت المحدّث</button><button class="text-btn" data-sync-legacy>استعادة التوافق مع السكربت السابق</button><a class="text-btn" href="scriptable:///run?scriptName=Milad&amp;mode=diagnose">فحص الجدولة في السكربت المحدّث</a></details></div><label class="field" for="widget-mode">محتوى الودجت</label><select id="widget-mode"><option value="both">التاريخان والعداد</option><option value="hijri">الهجري فقط</option><option value="gregorian">الميلادي فقط</option><option value="countdown">العداد فقط</option></select><label class="field" for="widget-event">الموعد المعروض في الودجت</label><select id="widget-event"><option value="auto">أقرب موعد تلقائيًا</option><option value="none">بدون موعد</option>'+active.map(e=>'<option value="'+esc(e.id)+'">'+esc(e.title)+' — '+esc(fd(e.date))+'</option>').join('')+'</select><div class="bridge-summary"><div><span>التذكيرات المراد جدولتها</span><strong>'+num(projection?.reminders.length||0)+'</strong></div><div><span>حالة المزامنة</span><strong id="bridge-status">'+esc(bridgeStatus())+'</strong></div></div><p class="muted">الحد التجريبي 32 تذكيرًا مستقبليًا. المواعيد المنقضية أو التذكيرات التي فات وقتها لا تُجدول. تحديث الودجت يخضع لنظام iOS.</p><label class="check-row"><input type="checkbox" id="auto-sync" '+(bridge.autoSync?'checked':'')+'><span>طلب المزامنة تلقائيًا بعد حفظ أو تعديل الموعد</span></label><p class="muted">صيغة الربط: '+(bridge.protocol===2?'الودجت المحدّث':'متوافقة مع السكربت السابق')+'</p><div '+(relay?'hidden':'')+'><button class="btn block" data-sync-now>مزامنة الآن</button><button class="text-btn" data-read-ack>تحقق من نتيجة الجدولة</button>'+(bridge.attempt===bridge.last?.payload.rev&&bridge.attempt?'<a class="btn alt block" style="margin-top:8px" href="scriptable:///run?scriptName=Milad&amp;mode=auto">فتح Scriptable إذا لم يفتح تلقائيًا</a>':'')+'<p class="muted">قد يطلب iOS فتح Scriptable أو السماح باللصق. عد إلى ميلاد من الشاشة الرئيسية بعد التنفيذ.</p><details><summary>مزامنة يدوية احتياطية وتأكيد الجدولة</summary><button class="btn alt block" data-copy-snapshot>١. نسخ بيانات المزامنة</button><textarea id="snapshot-fallback" hidden readonly dir="ltr" aria-label="بيانات المزامنة"></textarea><a class="btn alt block" href="scriptable:///run?scriptName=Milad&amp;mode=clipboard" style="margin-top:8px">٢. فتح Scriptable للمزامنة</a><label class="field" for="bridge-ack">٣. ألصق نتيجة التأكيد من Scriptable</label><textarea id="bridge-ack" placeholder="نتيجة التأكيد المنسوخة"></textarea><button class="btn block" data-ack-bridge>تحقق من التأكيد</button></details></div><div id="bridge-feedback" class="muted" aria-live="polite" style="margin-top:8px"></div><p class="notice">الإشعارات تصدر من Scriptable؛ أيقونته من نظام iOS. الضغط على الإشعار يعرض تذكيرًا بالعودة إلى ميلاد من الشاشة الرئيسية بدل فتح Safari. تأكيد الجدولة لا يضمن الإظهار في وضع التركيز.</p>';
+ const chosen=bridge.widgetEvent, active=upcoming();
+ $('dialog-body').innerHTML='<div class="dialog-head"><h2>الودجات والإشعارات</h2><button data-close aria-label="إغلاق">×</button></div>'+relaySetup()+'<div '+(relay?'hidden':'')+'><p class="muted">المزامنة محلية عبر Scriptable. تُنقل المواعيد الزمنية والمعرفات فقط، دون الأسماء والملاحظات. يتم النقل من الحافظة، ولا تُرسل البيانات إلى خادم.</p><details class="bridge-setup"><summary>إعداد أو تحديث Scriptable (مرة واحدة)</summary><p>انسخ السكربت الجديد والصقه كاملاً بدل كود <bdi>Milad</bdi> الحالي (ليس Milad-MC00). اسم السكربت لا يتغير والودجت يبقى مرتبطًا به. ثم اضغط «تفعيل الودجت المحدّث». إذا بقي السكربت القديم فاختر «استعادة التوافق مع السكربت السابق».</p><button class="btn alt block" data-copy-script>نسخ سكربت ميلاد</button><textarea id="script-fallback" hidden readonly dir="ltr" aria-label="سكربت ميلاد"></textarea><button class="btn alt block" style="margin-top:8px" data-sync-enhanced>تفعيل الودجت المحدّث</button><button class="text-btn" data-sync-legacy>استعادة التوافق مع السكربت السابق</button><a class="text-btn" href="scriptable:///run?scriptName=Milad&amp;mode=diagnose">فحص الجدولة في السكربت المحدّث</a></details></div><label class="field" for="widget-mode">محتوى الودجت</label><select id="widget-mode"><option value="both">التاريخان والعداد</option><option value="hijri">الهجري فقط</option><option value="gregorian">الميلادي فقط</option><option value="countdown">العداد فقط</option></select><label class="field" for="widget-event">الموعد المعروض في الودجت</label><select id="widget-event"><option value="auto">أقرب موعد تلقائيًا</option><option value="none">بدون موعد</option>'+active.map(e=>'<option value="'+esc(e.id)+'">'+esc(e.title)+' — '+esc(fd(e.date))+'</option>').join('')+'</select><div class="bridge-summary"><div><span>التذكيرات المراد جدولتها</span><strong>'+num(projection?.reminders.length||0)+'</strong></div><div><span>حالة المزامنة</span><strong id="bridge-status">'+esc(bridgeStatus())+'</strong></div></div><p class="muted">الحد التجريبي 32 تذكيرًا مستقبليًا. المواعيد المنقضية أو التذكيرات التي فات وقتها لا تُجدول. تحديث الودجت يخضع لنظام iOS.</p><label class="check-row"><input type="checkbox" id="auto-sync" '+(bridge.autoSync?'checked':'')+'><span>طلب المزامنة تلقائيًا بعد حفظ أو تعديل الموعد</span></label><p class="muted">صيغة الربط: '+(bridge.protocol===2?'الودجت المحدّث':'متوافقة مع السكربت السابق')+'</p><div '+(relay?'hidden':'')+'><button class="btn block" data-sync-now>مزامنة الآن</button><button class="text-btn" data-read-ack>تحقق من نتيجة الجدولة</button>'+(bridge.attempt===bridge.last?.payload.rev&&bridge.attempt?'<a class="btn alt block" style="margin-top:8px" href="scriptable:///run?scriptName=Milad&amp;mode=auto">فتح Scriptable إذا لم يفتح تلقائيًا</a>':'')+'<p class="muted">قد يطلب iOS فتح Scriptable أو السماح باللصق. عد إلى ميلاد من الشاشة الرئيسية بعد التنفيذ.</p><details><summary>مزامنة يدوية احتياطية وتأكيد الجدولة</summary><button class="btn alt block" data-copy-snapshot>١. نسخ بيانات المزامنة</button><textarea id="snapshot-fallback" hidden readonly dir="ltr" aria-label="بيانات المزامنة"></textarea><a class="btn alt block" href="scriptable:///run?scriptName=Milad&amp;mode=clipboard" style="margin-top:8px">٢. فتح Scriptable للمزامنة</a><label class="field" for="bridge-ack">٣. ألصق نتيجة التأكيد من Scriptable</label><textarea id="bridge-ack" placeholder="نتيجة التأكيد المنسوخة"></textarea><button class="btn block" data-ack-bridge>تحقق من التأكيد</button></details></div><div id="bridge-feedback" class="muted" aria-live="polite" style="margin-top:8px"></div><p class="notice">الإشعارات تصدر من Scriptable؛ أيقونته من نظام iOS. عند فتح الإشعار يعرض السكربت المحدّث وقت الموعد واسمه إذا فعّلت إرسال الأسماء. تأكيد الجدولة لا يضمن الإظهار في وضع التركيز.</p>';
  $('widget-mode').value=bridge.mode;$('widget-event').value=[...$('widget-event').options].some(o=>o.value===chosen)?chosen:'none';if(!dialog.open)dialog.showModal();
 }
 async function copyLocal(text,fallback){try{await navigator.clipboard.writeText(text);return true}catch{const el=$(fallback);el.hidden=false;el.value=text;el.focus();el.select();return false}}
@@ -209,16 +316,33 @@ async function handleBridge(action){
   const key=$('relay-write').value.trim();
   if(!validRelayKey(key))throw Error('أدخل مفتاح الإرسال المكوّن من 64 خانة.');
   if(relayRunning)throw Error('انتظر اكتمال الإرسال الجاري.');
-  relay={key,sent:null,draft:relay?.draft??null};
-  await DB.saveRelay(relay);
+  const next={...relay,key,sent:null,draft:null};
+  await DB.saveRelay(next);
+  relay=next;
+  linkPending=true;
   bridgeDialog();
+  $('relay-state').closest('details').open=true;
+  reportRelay('جارٍ الربط بالخادم…');
   queueRelay();
   return;
  }
  if(action==='copyRelay'){
-  const key=$('relay-read').value.trim();
+  if(!relay)throw Error('اربط ميلاد بالخادم أولًا.');
+  const key=relay.readKey??$('relay-read').value.trim();
   if(!validRelayKey(key))throw Error('أدخل مفتاح القراءة المكوّن من 64 خانة.');
   if(location.protocol!=='https:')throw Error('يتطلب ربط الودجت اتصال HTTPS.');
+  if(!relay.readKey){
+   if(key===relay.key)throw Error('أدخل مفتاح القراءة المخصص للودجت.');
+   const response=await fetch(RELAY_ENDPOINT,{headers:{'X-Milad-Key':key},cache:'no-store',redirect:'error'});
+   const data=await response.json();
+   if(!(response.status===404&&data.error==='EMPTY')&&!(response.ok&&data.client===bridge.client)){
+    throw Error('تعذر التحقق من مفتاح القراءة لهذا الملف.');
+   }
+   relay.readKey=key;
+   await DB.saveRelay(relay);
+   $('relay-read').value='';
+   $('relay-read').disabled=true;
+  }
   let code=scriptCache;
   if(!code){
    const response=await fetch(scriptPath);
@@ -230,8 +354,14 @@ async function handleBridge(action){
   const configured=code.replace('const SERVER=null;', 'const SERVER='+JSON.stringify(setup)+';');
   if(configured===code)throw Error('لا يدعم السكربت الربط بالخادم.');
   const copied=await copyLocal(configured,'relay-fallback');
-  $('relay-read').value='';
-  $('bridge-feedback').textContent=copied?'تم نسخ السكربت المرتبط. الصقه في سكربت مستقل باسم Milad-Hosting.':'انسخ الكود المحدد والصقه في سكربت Milad-Hosting.';
+  if(copied){
+   buttonResult('[data-copy-relay]','✓ تم نسخ السكربت');
+   relay.copiedVersion=VERSION;
+   await DB.saveRelay(relay);
+   $('bridge-feedback').textContent='الصق السكربت في Milad-Hosting داخل Scriptable.';
+   const feedback=$('bridge-feedback');
+   setTimeout(()=>{if(feedback.textContent==='الصق السكربت في Milad-Hosting داخل Scriptable.')feedback.textContent=''},4000);
+  }else $('bridge-feedback').textContent='انسخ الكود المحدد والصقه في سكربت Milad-Hosting.';
   return;
  }
  if(relay&&['syncNow','syncEnhanced','syncLegacy','copySnapshot'].includes(action)){queueRelay();return;}
@@ -250,7 +380,7 @@ async function handleBridge(action){
   const received=B.validateAck(raw,bridge.last);
   bridge.ack=received;await persistBridge();$('bridge-status').textContent=bridgeStatus();$('bridge-feedback').textContent='تم تأكيد عدد التذكيرات المعلقة: '+num(bridge.ack.pending)+' وقت المزامنة.';render();return}
 }
-function render(){applyTheme();$('gear').innerHTML=icon('settings');$('nav').innerHTML=nav.map(([k,l])=>'<button data-tab="'+k+'" '+(tab===k?'class="active" aria-current="page"':'')+'><span class="nav-icon">'+icon(k)+'</span>'+l+'</button>').join('');main.innerHTML=({home,calendar,tools,events:eventsScreen,settings}[tab]||home)()}
+function render(){applyTheme();$('gear').innerHTML=icon('settings');$('nav').innerHTML=nav.map(([k,l])=>'<button data-tab="'+k+'" '+(tab===k?'class="active" aria-current="page"':'')+'><span class="nav-icon">'+icon(k)+'</span>'+l+'</button>').join('');main.innerHTML=({home,calendar,tools,events:eventsScreen,settings}[tab]||home)();planExpiry()}
 async function reloadEvents(){events=await DB.listEvents();render()}
 function move(n){try{if(view==='day'||view==='week'){selected=D.addDays(selected,n*(view==='week'?7:1));displayed=selected.slice(0,7)}else{const d=D.addMonths(displayed+'-01',n*(view==='year'?12:1));displayed=d.slice(0,7);selected=d}render()}catch(e){toast(e.message)}}
 let resultText='';
@@ -262,11 +392,127 @@ if(d.archive){const ev=events.find(x=>x.id===d.archive);const changed={...ev,arc
 if(d.filter){eventFilter=d.filter;render();return}if(d.view){view=d.view;render();return}if(d.move){move(Number(d.move));return}if(d.day){selected=d.day;displayed=selected.slice(0,7);render();return}
 if(d.month){const [yr]=displayed.split('-').map(Number);selected=D.iso(yr,Number(d.month),1);displayed=selected.slice(0,7);view='month';render();return}if('today' in d){selected=now();displayed=selected.slice(0,7);render();return}
 if(d.theme){await changePrefs({theme:d.theme});return}if(d.appearance){await changePrefs({appearance:d.appearance});return}
+if('export' in d){await exportBackup();return}
+if('import' in d){$('backup-file').click();return}
+if('applyUpdate' in d){await updateNow();return}
+if('later' in d){$('update-banner').hidden=true;return}
 if('official' in d){officialDialog(d.official);return}if('bridge' in d){bridgeDialog();return}if('linkRelay' in d){await handleBridge('linkRelay');return}if('copyRelay' in d){await handleBridge('copyRelay');return}if('syncNow' in d){await handleBridge('syncNow');return}if('syncEnhanced' in d){await handleBridge('syncEnhanced');return}if('syncLegacy' in d){await handleBridge('syncLegacy');return}if('readAck' in d){await handleBridge('readAck');return}if('copyScript' in d){await handleBridge('copyScript');return}if('copySnapshot' in d){await handleBridge('copySnapshot');return}if('ackBridge' in d){await handleBridge('ackBridge');return}if(d.settoday){const id=d.settoday;$(id+'-date').value=now();const h=D.hijri(now());$(id+'-hy').value=h.year;$(id+'-hm').value=h.month;$(id+'-hd').value=h.day;dualEquivalent(id);return}if('copyResult' in d){try{await navigator.clipboard.writeText(resultText);toast('تم نسخ النتيجة')}catch{toast('يمكن تحديد نص النتيجة ونسخه يدويًا')}return}
 }catch(err){if($('bridge-feedback')&&dialog.open)$('bridge-feedback').textContent=err.message||'تعذر تنفيذ الإجراء';else toast(err.message||'تعذر تنفيذ الإجراء') }});
-document.addEventListener('change',async e=>{const t=e.target;if(t.dataset.dual){switchDual(t.dataset.dual,t.value);$('cal-result').textContent=''}else if(/^[ab]-(date|hy|hm|hd)$/.test(t.id)){dualEquivalent(t.id[0]);$('cal-result').textContent=''}else if(t.id==='auto-sync'){bridge={...bridge,autoSync:t.checked};await persistBridge()}else if(t.id==='widget-mode'||t.id==='widget-event'){bridge={...bridge,[t.id==='widget-mode'?'mode':'widgetEvent']:t.value};try{const snap=relay?null:B.autoSnapshot(events,prefs,bridge);if(snap)await startSync(snap,persistBridge());else await persistBridge();if(relay)queueRelay();bridgeDialog()}catch{toast('تعذر حفظ التخصيص أو المزامنة.')}}else if(t.id==='direction'){$('g-input').hidden=t.value==='h';$('h-input').hidden=t.value!=='h';$('cal-result').textContent=''}else if(t.id==='goto'){try{D.parse(t.value);selected=t.value;displayed=selected.slice(0,7);render()}catch(err){toast(err.message)}}else if(['primary','numbering','firstDay'].includes(t.id))await changePrefs({[t.id]:t.id==='firstDay'?Number(t.value):t.value});});
-document.addEventListener('input',e=>{if(e.target.id==='event-search'){eventSearch=e.target.value;const list=events.filter(x=>eventFilter==='archive'?x.archived:!x.archived&&(eventFilter==='all'||(eventFilter==='upcoming'?isUpcoming(x):!isUpcoming(x)))).filter(x=>[x.title,x.category,x.notes].join(' ').includes(eventSearch)).sort((a,b)=>a.date.localeCompare(b.date));$('event-list').innerHTML=list.length?list.map(x=>eventCard(x,true)).join(''):empty('لا نتائج','غيّر كلمة البحث.')}});
+document.addEventListener('change',async e=>{const t=e.target;
+ if(t.id==='profile-name'){try{await renameProfile(t)}catch{toast('تعذر حفظ الاسم.')}return}
+ if(t.id==='backup-file'){const file=t.files[0];t.value='';try{await restoreBackup(file)}catch(err){toast(err.message)}return}
+ if(t.dataset.dual){switchDual(t.dataset.dual,t.value);$('cal-result').textContent=''}else if(/^[ab]-(date|hy|hm|hd)$/.test(t.id)){dualEquivalent(t.id[0]);$('cal-result').textContent=''}else if(t.id==='relay-titles'&&relay){relay.includeTitles=t.checked;await DB.saveRelay(relay);queueRelay()}else if(t.id==='auto-sync'){bridge={...bridge,autoSync:t.checked};await persistBridge()}else if(t.id==='widget-mode'||t.id==='widget-event'){bridge={...bridge,[t.id==='widget-mode'?'mode':'widgetEvent']:t.value};try{const snap=relay?null:B.autoSnapshot(events,prefs,bridge);if(snap)await startSync(snap,persistBridge());else await persistBridge();if(relay)queueRelay();bridgeDialog()}catch{toast('تعذر حفظ التخصيص أو المزامنة.')}}else if(t.id==='direction'){$('g-input').hidden=t.value==='h';$('h-input').hidden=t.value!=='h';$('cal-result').textContent=''}else if(t.id==='goto'){try{D.parse(t.value);selected=t.value;displayed=selected.slice(0,7);render()}catch(err){toast(err.message)}}else if(['primary','numbering','firstDay'].includes(t.id))await changePrefs({[t.id]:t.id==='firstDay'?Number(t.value):t.value});});
+document.addEventListener('input',e=>{if(e.target.id==='event-search'){eventSearch=e.target.value;$('event-list').innerHTML=eventList()}});
 document.addEventListener('submit',async e=>{if(e.target.id==='calculator'){e.preventDefault();try{resultText=calculate()}catch(err){$('cal-result').innerHTML='<p class="error">'+esc(err.message)+'</p>'}return}if(e.target.id==='event-form'){e.preventDefault();try{if(!storageReady)throw Error('تعذر فتح التخزين المحلي.');const title=$('ev-title').value.trim(),date=$('ev-date').value;D.parse(date);if(!title)throw Error('أدخل اسم الموعد.');const old=events.find(x=>x.id===lastDialog);const id=old?.id||crypto.randomUUID();const changed={id,title,date,time:$('ev-time').value,category:$('ev-cat').value,notes:$('ev-notes').value.trim(),reminders:[...document.querySelectorAll('input[name=reminder-offset]:checked')].map(x=>Number(x.value)),archived:old?.archived||false,updatedAt:Date.now(),createdAt:old?.createdAt||Date.now()};const next=old?events.map(x=>x.id===id?changed:x):[...events,changed];const write=DB.saveEvent(changed).then(()=>dialog.close());await afterMutation(next,write)}catch(err){$('event-error').textContent=err.message}}});
 matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change',()=>{if(prefs.appearance==='system')applyTheme()});
-async function init(){try{const p=await DB.getSettings();if(p){prefs={...defaults,...p};if(!['gold','indigo','emerald'].includes(prefs.theme))prefs.theme='gold';if(!['light','dark','system'].includes(prefs.appearance))prefs.appearance='system'}events=await DB.listEvents();const savedBridge=await DB.getBridge();bridge={...B.DEFAULT_BRIDGE,...savedBridge};if(!bridge.client){bridge.client=crypto.randomUUID();await persistBridge()}relay=await DB.getRelay()??null;storageReady=true;if(relay)queueRelay()}catch{toast('التخزين المحلي غير متاح.');}render();if('serviceWorker' in navigator){navigator.serviceWorker.register('/sw.js').then(()=>navigator.serviceWorker.ready).then(()=>{offlineState='جاهز مبدئيًا للعمل دون اتصال';if($('offline-status'))$('offline-status').textContent=offlineState}).catch(()=>{offlineState='تعذر إعداد العمل دون اتصال';if($('offline-status'))$('offline-status').textContent=offlineState})}else offlineState='العمل دون اتصال غير متاح في هذا السياق';}
+let expiryTimer, nextBoundary=0;
+function planExpiry(){
+ clearTimeout(expiryTimer);
+ const time=Date.now();
+ nextBoundary=Date.parse(now()+'T00:00:00+03:00')+D.DAY;
+ for(const event of liveEvents()){
+  const expiry=B.widgetExpiry(event);
+  if(expiry>time)nextBoundary=Math.min(nextBoundary,expiry);
+ }
+ expiryTimer=setTimeout(refreshTime,Math.max(0,nextBoundary-Date.now()));
+}
+function refreshTime(){
+ if(Date.now()<nextBoundary){planExpiry();return}
+ if(tab==='events'){
+  const list=$('event-list');
+  if(list)list.innerHTML=eventList();
+ }else if(tab==='home'||tab==='calendar')render();
+ planExpiry();
+ if(relay)queueRelay();
+}
+let registration, availableUpdate, updating=false;
+function offerUpdate(){
+ const banner=$('update-banner');
+ if(!availableUpdate||updating)return;
+ if(dialog.open)dialog.prepend(banner);
+ else main.before(banner);
+ banner.innerHTML='<strong>تحديث ميلاد '+esc(availableUpdate.version)+'</strong><p>'+esc(availableUpdate.changes)+'</p>'+
+  '<div class="toolbar"><button class="btn" data-apply-update>تحديث الآن</button><button class="text-btn" data-later>لاحقًا</button></div>';
+ banner.hidden=false;
+}
+async function scanUpdates(){
+ if(!registration||updating||!navigator.onLine)return;
+ try{
+  availableUpdate=await checkRelease();
+  if(availableUpdate)offerUpdate();
+  else $('update-banner').hidden=true;
+ }catch{}
+}
+function captureDraft(){
+ if(!$('event-form'))return null;
+ return {id:lastDialog,title:$('ev-title').value,date:$('ev-date').value,time:$('ev-time').value,
+  category:$('ev-cat').value,notes:$('ev-notes').value,
+  reminders:[...document.querySelectorAll('input[name=reminder-offset]:checked')].map(input=>Number(input.value))};
+}
+async function updateNow(){
+ if(!availableUpdate||updating)return;
+ updating=true;
+ const banner=$('update-banner');
+ banner.textContent='جارٍ تنزيل التحديث والتحقق من الملفات…';
+ try{
+  await applyRelease(registration,availableUpdate.version,async()=>{
+   banner.textContent='جارٍ تفعيل التحديث…';
+   await DB.saveUpdateDraft({version:availableUpdate.version,tab,draft:captureDraft()});
+  });
+  location.reload();
+ }catch(error){
+  updating=false;
+  await DB.clearUpdateDraft();
+  offerUpdate();
+  toast(error.message||'تعذر التحديث. حاول مرة أخرى.');
+ }
+}
+async function init(){
+ let update;
+ try{
+  const saved=await DB.getSettings();
+  if(saved)prefs={...defaults,...saved};
+  if(!['gold','emerald','indigo'].includes(prefs.theme))prefs.theme='gold';
+  if(!['light','dark','system'].includes(prefs.appearance))prefs.appearance='system';
+  events=await DB.listEvents();
+  bridge={...B.DEFAULT_BRIDGE,...await DB.getBridge()};
+  profile=await DB.getProfile();
+  if(!profile){
+   profile={id:bridge.client||crypto.randomUUID(),name:'ملفي الشخصي',backupAt:null};
+   await DB.saveProfile(profile);
+  }
+  if(bridge.client!==profile.id){bridge.client=profile.id;await persistBridge()}
+  relay=await DB.getRelay()??null;
+  update=await DB.getUpdateDraft();
+  storageReady=true;
+  if(relay)queueRelay();
+ }catch{toast('التخزين المحلي غير متاح.')}
+ if(update?.version===VERSION&&nav.some(([id])=>id===update.tab))tab=update.tab;
+ render();
+ if(update?.version===VERSION){
+  await DB.clearUpdateDraft();
+  if(update.draft)openEvent(update.draft.id,update.draft.date,update.draft);
+  toast('✓ تم التحديث إلى '+VERSION);
+  if(update.draft){
+   const status=$('event-error');
+   status.textContent='✓ تم التحديث إلى '+VERSION;
+   setTimeout(()=>{if(status.textContent==='✓ تم التحديث إلى '+VERSION)status.textContent=''},4000);
+  }
+ }
+ if('serviceWorker' in navigator){
+  try{
+   registration=await navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'});
+   await navigator.serviceWorker.ready;
+   offlineState='جاهز للعمل دون اتصال';
+   scanUpdates();
+  }catch{offlineState='تعذر إعداد العمل دون اتصال'}
+ }else offlineState='العمل دون اتصال غير متاح في هذا السياق';
+ if($('offline-status'))$('offline-status').textContent=offlineState;
+}
+dialog.addEventListener('close',()=>main.before($('update-banner')));
+document.addEventListener('visibilitychange',()=>{
+ if(document.visibilityState==='visible'){refreshTime();scanUpdates()}
+});
+window.addEventListener('online',scanUpdates);
+window.addEventListener('pageshow',event=>{if(event.persisted){refreshTime();scanUpdates()}});
 init();

@@ -8,10 +8,11 @@ export const WIDGET_LIMIT=16;
 export function widgetExpiry(event){
  return event.time?eventTime(event):Date.parse(event.date+'T00:00:00+03:00')+86400000;
 }
+export const isUpcoming=(event,now=Date.now())=>widgetExpiry(event)>now;
 export function projection(events,prefs,bridge,now=Date.now()){
  const active=events.filter(event=>!event.archived);
  const widgetEvents=active
-  .filter(event=>widgetExpiry(event)>now)
+  .filter(event=>isUpcoming(event,now))
   .filter(event=>bridge.widgetEvent==='auto'||event.id===bridge.widgetEvent)
   .sort((a,b)=>eventTime(a)-eventTime(b)||a.id.localeCompare(b.id));
  const targets=widgetEvents.slice(0,WIDGET_LIMIT).map(event=>({
@@ -28,6 +29,16 @@ export function projection(events,prefs,bridge,now=Date.now()){
  reminders.sort((a,b)=>a.at-b.at||a.id.localeCompare(b.id));
  if(reminders.length>LIMIT)throw Error('عدد التذكيرات المستقبلية يتجاوز '+LIMIT+'؛ خفّض العدد أولًا.');
  return {theme:prefs.theme,mode:bridge.mode,target:targets[0]?.at??null,targets,reminders};
+}
+export function hostedProjection(events,prefs,bridge,includeTitles,now=Date.now()){
+ const data=projection(events,prefs,bridge,now);
+ if(!includeTitles)return data;
+ const names=new Map(events.map(event=>[event.id,event.title]));
+ for(const reminder of data.reminders){
+  const title=names.get(reminder.id.slice(0,36));
+  if(typeof title==='string'&&title.trim())reminder.title=title;
+ }
+ return data;
 }
 function wireVersion(bridge){
  return bridge.protocol===2?2:1;

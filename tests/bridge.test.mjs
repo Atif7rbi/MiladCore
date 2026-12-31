@@ -5,6 +5,17 @@ const config={...B.DEFAULT_BRIDGE,client,protocol:2},prefs={theme:'gold'};
 test('project dates only, multiple unique offsets',()=>{const d=B.projection([event({reminders:[0,0,60]})],prefs,config,now);assert.equal(d.reminders.length,2);assert.equal(d.target,Date.parse('2026-12-31T10:00:00+03:00'));assert.ok(!JSON.stringify(d).includes('خاص'));assert.equal(d.reminders[0].at,d.target-3600000)});
 test('archive and delete clear old target/reminders',()=>{for(const events of [[],[event({archived:true})]]){const d=B.projection(events,prefs,config,now);assert.equal(d.target,null);assert.equal(d.reminders.length,0)}});
 test('expired offsets excluded',()=>{const d=B.projection([event({date:'2026-12-30',time:'09:10',reminders:[0,60]})],prefs,config,now);assert.equal(d.reminders.length,1)});
+test('appointments expire exactly at the Riyadh time or midnight when untimed',()=>{
+ const timed=event({date:'2026-12-31',time:'09:49'});
+ const untimed={...timed,time:''};
+ for(const [item,deadline] of [[timed,'2026-12-31T09:49:00+03:00'],[untimed,'2027-01-01T00:00:00+03:00']]){
+  const at=Date.parse(deadline);
+  assert.ok(B.isUpcoming(item,at-1));
+  assert.equal(B.isUpcoming(item,at),false);
+  assert.equal(B.projection([item],prefs,config,at).targets.length,0);
+ }
+ assert.ok(B.isUpcoming({...timed,time:'10:00'},Date.parse('2026-12-31T09:49:00+03:00')));
+});
 test('selected widget event and no date',()=>{assert.equal(B.projection([event()],prefs,{...config,widgetEvent:'none'},now).target,null);assert.equal(B.projection([event()],prefs,{...config,widgetEvent:id},now).target,Date.parse('2026-12-31T10:00:00+03:00'))});
 test('snapshot repeat revision, mutation increases, ack tied to client/revision',()=>{const d=B.projection([event()],prefs,config,now),first=B.createSnapshot(config,d,now);assert.equal(B.createSnapshot({...config,last:first},d,now+1).payload.rev,first.payload.rev);const next=B.createSnapshot({...config,last:first},{...d,target:null},now+1);assert.ok(next.payload.rev>first.payload.rev);const ack={v:2,status:'ok',client,rev:next.payload.rev,pending:2};assert.equal(B.validateAck(JSON.stringify(ack),next).pending,2);assert.throws(()=>B.validateAck(JSON.stringify(ack),first));assert.throws(()=>B.validateAck(JSON.stringify({...ack,client:'wrong'}),next))});
 test('too many reminders fail rather than truncating',()=>{assert.throws(()=>B.projection(Array.from({length:9},(_,i)=>event({id:id.slice(0,-1)+i,reminders:[0,10,60,1440,10080],date:'2027-02-10'})),prefs,config,now))});

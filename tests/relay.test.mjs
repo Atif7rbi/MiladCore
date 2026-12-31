@@ -58,6 +58,35 @@ test('send and pull are automatic, preserve privacy, edit and remove exactly one
  assert.equal(validRelayKey('short'),false);
 });
 
+test('opt-in names stay off the notification banner and appear on tap with the appointment time',async()=>{
+ const appointment={...event,title:'مراجعة',notes:'secret',reminders:[60]};
+ const data=B.hostedProjection([appointment],{theme:'gold'},config,true,now);
+ const unnamed=B.hostedProjection([appointment],{theme:'gold'},config,false,now);
+ assert.equal(unnamed.reminders[0].title,undefined);
+ assert.equal(data.reminders[0].title,appointment.title);
+ assert.ok(!JSON.stringify(data).includes(appointment.notes));
+ const payload={...snapshot([appointment],now),...data};
+ const script=source.replace('const SERVER=null;','const SERVER='+JSON.stringify(server)+';')
+  .replace('globalThis.sync=fetchAndReconcile;', 'globalThis.adapter={io,validate,noticeDetails};');
+ let notification;
+ const context={
+  args:{},
+  FileManager:{local:()=>({joinPath:()=>'',documentsDirectory:()=>'',fileExists:()=>true,readString:()=>JSON.stringify(payload)})},
+  Notification:class{setTriggerDate(date){this.date=date}async schedule(){notification=this}}
+ };
+ vm.runInNewContext(script,context);
+ const {io,validate,noticeDetails}=context.adapter;
+ const reminder=validate(JSON.stringify(payload)).reminders[0];
+ await io.schedule('test',reminder);
+ assert.ok(!notification.body.includes(appointment.title));
+ assert.ok(!notification.openURL.includes(encodeURIComponent(appointment.title)));
+ const query=Object.fromEntries(new URL(notification.openURL).searchParams);
+ const message=noticeDetails(query);
+ assert.ok(message.includes(appointment.title));
+ assert.ok(message.includes(new Intl.DateTimeFormat('ar-SA-u-ca-gregory',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Riyadh'}).format(B.eventTime(appointment))));
+ assert.ok(!message.includes(appointment.notes));
+});
+
 test('read failure and foreign installations never touch scheduled notifications',async()=>{
  let calls=0;
  const io={pending:async()=>{calls++;return[]}};

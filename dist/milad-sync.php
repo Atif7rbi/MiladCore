@@ -52,7 +52,10 @@ function validSnapshot(mixed $snapshot): bool
 
     $seen = [];
     foreach ($reminders as $reminder) {
-        if (!expectedKeys($reminder, ['at', 'id']) || !validTime($reminder['at']) ||
+        $named = expectedKeys($reminder, ['at', 'id', 'title']);
+        if ($named && (!is_string($reminder['title']) || trim($reminder['title']) === '' ||
+            !preg_match('/\A.{1,100}\z/us', $reminder['title']))) return false;
+        if ((!$named && !expectedKeys($reminder, ['at', 'id'])) || !validTime($reminder['at']) ||
             !is_string($reminder['id']) || !preg_match('/\A[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}-(?:0|10|60|1440|10080)\z/i', $reminder['id']) ||
             isset($seen[$reminder['id']])) return false;
         $seen[$reminder['id']] = true;
@@ -86,8 +89,15 @@ if (!is_string($expected) || !preg_match('/\A[a-f0-9]{64}\z/', $expected) || !ha
 
 $incoming = null;
 if ($method === 'PUT') {
-    $input = file_get_contents('php://input', false, null, 0, 8193);
-    if ($input === false || strlen($input) > 8192) respond(413, ['error' => 'SIZE']);
+    $writer = $_SERVER['HTTP_X_MILAD_WRITER'] ?? '';
+    $transfer = $_SERVER['HTTP_X_MILAD_TRANSFER'] ?? '';
+    $uuid = '/\A[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\z/i';
+    if (($writer !== '' && !preg_match($uuid, $writer)) ||
+        ($transfer !== '' && ($writer === '' || ($transfer !== 'initial' && !preg_match($uuid, $transfer))))) {
+        respond(400, ['error' => 'INVALID_WRITER']);
+    }
+    $input = file_get_contents('php://input', false, null, 0, 24577);
+    if ($input === false || strlen($input) > 24576) respond(413, ['error' => 'SIZE']);
     $incoming = json_decode($input, true, 12);
     if (!validSnapshot($incoming)) respond(400, ['error' => 'INVALID_SNAPSHOT']);
 }
@@ -99,6 +109,9 @@ if (!$lock || !flock($lock, $method === 'PUT' ? LOCK_EX : LOCK_SH)) respond(503,
 
 try {
     $current = is_file($path) ? json_decode((string) file_get_contents($path), true, 12) : null;
+    // The device identifier is private server state, never part of the Scriptable response.
+    $activeWriter = $current['writer'] ?? 'initial';
+    unset($current['writer']);
     if (is_file($path) && !validSnapshot($current)) respond(503, ['error' => 'STORAGE']);
     if ($method === 'GET') {
         if ($current === null) respond(404, ['error' => 'EMPTY']);
@@ -106,13 +119,20 @@ try {
     }
     if ($current !== null) {
         if ($current['client'] !== $incoming['client']) respond(409, ['error' => 'OTHER_INSTALLATION']);
+        $requestedWriter = $writer ?: 'initial';
+        if ($activeWriter !== $requestedWriter && $transfer !== $activeWriter) {
+            respond(409, ['error' => 'WRITER_CHANGED']);
+        }
         if ($incoming['rev'] < $current['rev'] ||
             ($incoming['rev'] === $current['rev'] && $incoming != $current)) {
             respond(409, ['error' => 'STALE', 'rev' => $current['rev']]);
         }
-        if ($incoming['rev'] === $current['rev']) respond(200, ['rev' => $current['rev']]);
+        if ($incoming['rev'] === $current['rev'] && $activeWriter === $requestedWriter) {
+            respond(200, ['rev' => $current['rev']]);
+        }
     }
 
+    if ($writer !== '') $incoming['writer'] = $writer;
     $raw = json_encode($incoming, JSON_THROW_ON_ERROR);
     $temporary = tempnam($private, 'pending-');
     if (!$temporary) respond(503, ['error' => 'STORAGE']);

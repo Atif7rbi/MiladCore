@@ -1,0 +1,22 @@
+{
+  "version": "0.5.2",
+  "changes": "انتهاء المواعيد تلقائيًا، ونسخ احتياطي للملف الشخصي، وتحسين تفاصيل التذكيرات.",
+  "files": {
+    "app.mjs": "90cddfecf65e60786287d14e2203f50384f44a5a5205ee80a5cb07342a9621f3",
+    "apple-touch-icon.png": "32410643f663d02dae7699d45eae712c56b233863d4e412205512fc0398c8165",
+    "backup.mjs": "96fc26310e9e00b7135742e073da21aa85879ab3553116c94f97ff23b26dfdf2",
+    "bridge.mjs": "8e270032c1c695607cbcd2d7cc60f0e3d1ae604761336ce8cceaeb19997ab155",
+    "date.mjs": "9e6675e2244cd89823f57f5a61321efd9902cb77c044c6bfb3a9590d4345af85",
+    "db.mjs": "57ad59c0230472a6ebc1e35704ee9061c4d45ebfd9fc50ef2b5aac573fe5dee2",
+    "icon-192.png": "f889d768eb4bd5b9546e9f2d357f7f37d35388cc434eb91a027c30e4f61405bb",
+    "icon-512.png": "7b6493d7190e2134b0197a5dcd5401b7a5e4296dc38f646c3140fcfa6ea2d88b",
+    "icon-maskable.png": "a41472999a033822807cb54cb45e740652ed569c23f058be83046da3dd311b91",
+    "index.html": "41aa9aa790803c7fc5635aef66e1c12174393050d02c934f1231698bed1476c0",
+    "manifest.webmanifest": "5ad90cc11ffae2370421ce9feb7fba6e3ffe0b1d9b820bae36c894d2412de687",
+    "Milad-Scriptable.js": "eb5093b885aa9c9781ebcc2af518130b795ac189992d08cc15950a2734dddd7b",
+    "relay.mjs": "e1b00461e76b0ae01bbab31943fec3acf392201723a2f5b556a6787a3806607e",
+    "saudi.mjs": "0df881d4a0d21dc591ba7735161cb8389a94fbba035f69ed07e96c6f58176035",
+    "style.css": "0a56cecc96efd411d880c2b30828ad7abfdd063f955b9cc014c131206469c8d8",
+    "update.mjs": "4936aa1b41ee9f29fb19d750d99e5d8ecd757efcaff466d04675623b045cbcb4"
+  }
+}

@@ -36,8 +36,8 @@ test('PHP relay authenticates both paths, stores edits and deletions, and reject
  assert.equal(unauthorized?.status,401);
  const access=key=>({'X-Milad-Key':key});
  const get=key=>fetch(endpoint,{headers:access(key)});
- const put=(payload,key=write)=>fetch(endpoint,{
-  method:'PUT',headers:{...access(key),'Content-Type':'application/json'},body:JSON.stringify(payload)
+ const put=(payload,key=write,device={})=>fetch(endpoint,{
+  method:'PUT',headers:{...access(key),'Content-Type':'application/json',...device},body:JSON.stringify(payload)
  });
  const date=Date.parse('2026-12-31T18:00:00+03:00');
  const client='12345678-1234-1234-1234-123456789def';
@@ -49,6 +49,8 @@ test('PHP relay authenticates both paths, stores edits and deletions, and reject
  assert.equal((await get(write)).status,401);
  assert.equal((await put(initial,read)).status,401);
  assert.equal((await put({...initial,title:'do not transfer'})).status,400);
+ assert.equal((await put({...initial,reminders:[{id,at:date,title:'مراجعة',notes:'private'}]})).status,400);
+ assert.equal((await put({...initial,reminders:[{id,at:date,title:'x'.repeat(101)}]})).status,400);
  assert.equal((await put(initial)).status,200);
  assert.deepEqual(await (await get(read)).json(),initial);
  assert.equal((await put(edited)).status,200);
@@ -57,4 +59,20 @@ test('PHP relay authenticates both paths, stores edits and deletions, and reject
  assert.equal((await put(deleted)).status,200);
  assert.equal((await put(deleted)).status,200);
  assert.deepEqual(await (await get(read)).json(),deleted);
+ const named={...deleted,rev:deleted.rev+1,reminders:[{id,at:date,title:'مراجعة'}]};
+ assert.equal((await put(named)).status,200);
+ assert.deepEqual(await (await get(read)).json(),named);
+ const writer={'X-Milad-Writer':'12345678-1234-1234-1234-123456789aaa'};
+ const transfer={...writer,'X-Milad-Transfer':'initial'};
+ const moved={...named,rev:named.rev+1};
+ assert.equal((await put(moved,write,writer)).status,409);
+ assert.equal((await put(moved,read,transfer)).status,401);
+ assert.equal((await put(moved,write,transfer)).status,200);
+ assert.equal((await put(moved,write,transfer)).status,200);
+ assert.deepEqual(await (await get(read)).json(),moved);
+ const next={...moved,rev:moved.rev+1};
+ assert.equal((await (await put(next)).json()).error,'WRITER_CHANGED');
+ assert.equal((await put(next,write,{...transfer,'X-Milad-Writer':'12345678-1234-1234-1234-123456789bbb'})).status,409);
+ assert.equal((await put(next,write,writer)).status,200);
+ assert.deepEqual(await (await get(read)).json(),next);
 });

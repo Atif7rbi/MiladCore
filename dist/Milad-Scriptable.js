@@ -1,4 +1,4 @@
-// Milad companion 0.5.1 — use Milad locally and Milad-Hosting for the hosted widget.
+// Milad companion 0.5.2 — use Milad locally and Milad-Hosting for the hosted widget.
 const SERVER=null;
 const MILAD_WEB_URL='';
 const WIDGET_LIMIT=16, LIMIT=32;
@@ -24,7 +24,7 @@ function validate(raw){
   }
  }
  const ids=new Set();
- for(const r of p.reminders){if(!r||Object.keys(r).sort().join(',')!=='at,id'||typeof r.id!=='string'||!/^[0-9a-f-]{36}-[0-9]{1,5}$/i.test(r.id)||!validTime(r.at)||ids.has(r.id))throw Error('INVALID_REMINDER');ids.add(r.id)}
+ for(const r of p.reminders){if(!r||!['at,id','at,id,title'].includes(Object.keys(r).sort().join(','))||('title' in r&&(p.v!==2||typeof r.title!=='string'||!r.title.trim()||Array.from(r.title).length>100))||typeof r.id!=='string'||!/^[0-9a-f-]{36}-[0-9]{1,5}$/i.test(r.id)||!validTime(r.at)||ids.has(r.id))throw Error('INVALID_REMINDER');ids.add(r.id)}
  return p;
 }
 const read=()=>fm.fileExists(path)?validate(fm.readString(path)):null;
@@ -59,13 +59,13 @@ async function reconcile(p,old,io,now){
  const pending=(await io.pending()).filter(n=>typeof n.identifier==='string'&&n.identifier.startsWith(PREFIX));
  const remove=pending.filter(n=>!desired.has(n.identifier)).map(n=>n.identifier);if(remove.length)await io.remove(remove);
  for(const [id,r] of desired){const existing=pending.find(n=>n.identifier===id);
-  if(!existing||Math.abs(Number(new Date(existing.nextTriggerDate))-r.at)>2000||existing.userInfo?.at!==r.at||existing.userInfo?.route!==2)await io.schedule(id,r);
+  if(!existing||Math.abs(Number(new Date(existing.nextTriggerDate))-r.at)>2000||existing.userInfo?.at!==r.at||existing.userInfo?.route!==2||existing.userInfo?.title!==r.title)await io.schedule(id,r);
  }
  const verified=(await io.pending()).filter(n=>typeof n.identifier==='string'&&n.identifier.startsWith(PREFIX));
- if(verified.length!==desired.size||verified.some(n=>!desired.has(n.identifier)||Math.abs(Number(new Date(n.nextTriggerDate))-desired.get(n.identifier).at)>2000||n.userInfo?.at!==desired.get(n.identifier).at||n.userInfo?.route!==2))throw Error('PENDING_VERIFICATION_FAILED');
+ if(verified.length!==desired.size||verified.some(n=>!desired.has(n.identifier)||Math.abs(Number(new Date(n.nextTriggerDate))-desired.get(n.identifier).at)>2000||n.userInfo?.at!==desired.get(n.identifier).at||n.userInfo?.route!==2||n.userInfo?.title!==desired.get(n.identifier).title))throw Error('PENDING_VERIFICATION_FAILED');
  await io.save(JSON.stringify(p));return{v:p.v,client:p.client,rev:p.rev,status:'ok',pending:verified.length};
 }
-const io={pending:()=>Notification.allPending(),remove:ids=>Notification.removePending(ids),schedule:async(id,r)=>{const n=new Notification();n.identifier=id;n.title='ميلاد | تذكير';n.body='لديك موعد شخصي قريب. افتح ميلاد للاطلاع على التفاصيل.';n.sound='default';n.userInfo={at:r.at,route:2};n.openURL='scriptable:///run?scriptName='+encodeURIComponent(SCRIPT_NAME)+'&mode=notice';n.setTriggerDate(new Date(r.at));await n.schedule();},save:async raw=>{fm.writeString(path,raw);if(fm.readString(path)!==raw)throw Error('SAVE_FAILED')}};
+const io={pending:()=>Notification.allPending(),remove:ids=>Notification.removePending(ids),schedule:async(id,r)=>{const n=new Notification();n.identifier=id;n.title='ميلاد | تذكير';n.body='لديك موعد شخصي قريب. افتح ميلاد للاطلاع على التفاصيل.';n.sound='default';n.userInfo={at:r.at,route:2,...(r.title?{title:r.title}:{})};n.openURL='scriptable:///run?scriptName='+encodeURIComponent(SCRIPT_NAME)+'&mode=notice&id='+encodeURIComponent(r.id)+'&at='+r.at;n.setTriggerDate(new Date(r.at));await n.schedule();},save:async raw=>{fm.writeString(path,raw);if(fm.readString(path)!==raw)throw Error('SAVE_FAILED')}};
 async function fetchAndReconcile(server,old,io,makeRequest,now){
  const request=makeRequest(server.url);
  request.timeoutInterval=6;
@@ -89,11 +89,24 @@ async function updateWidget(){
   return {p:cached,failed:true};
  }
 }
+function noticeDetails(q){
+ const fallback='افتح ميلاد من أيقونته على الشاشة الرئيسية للاطلاع على الموعد.';
+ if(!SERVER||typeof q.id!=='string'||!/^([0-9a-f-]{36})-(0|10|60|1440|10080)$/i.test(q.id))return fallback;
+ const at=Number(q.at);
+ if(!Number.isSafeInteger(at)||at<946684800000||at>4133980800000)return fallback;
+ let reminder;
+ try{reminder=read()?.reminders.find(r=>r.id===q.id&&r.at===at)}catch{}
+ const info=args.notification?.userInfo;
+ const title=reminder?.title??(info?.at===at?info.title:null);
+ const eventAt=at+Number(q.id.split('-').pop())*60000;
+ const format=new Intl.DateTimeFormat('ar-SA-u-ca-gregory',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Riyadh'});
+ return (title?title+'\n':'')+'موعدك '+format.format(eventAt)+' (الرياض)';
+}
 async function main(){
  if(config.runsInWidget){const {p,failed}=await updateWidget();Script.setWidget(widget(p,failed));return}
  const q=args.queryParameters||{};
  if(q.mode==='diagnose'){
-  const a=new Alert();a.title='ميلاد 0.5.1 | فحص الجدولة';
+  const a=new Alert();a.title='ميلاد 0.5.2 | فحص الجدولة';
   try{
    const p=read();
    const pending=(await io.pending()).filter(n=>n.identifier?.startsWith(PREFIX+(p?.client||'')+'-'));
@@ -103,7 +116,7 @@ async function main(){
   }catch{a.message='تعذر قراءة قائمة التذكيرات المعلقة.'}
   a.addAction('حسنًا');await a.presentAlert();return;
  }
- if(q.mode==='notice'){const a=new Alert();a.title='ميلاد | تذكير';a.message='افتح ميلاد من أيقونته على الشاشة الرئيسية للاطلاع على الموعد.';a.addAction('حسنًا');await a.presentAlert();return}
+ if(q.mode==='notice'){const a=new Alert();a.title='ميلاد | تذكير';a.message=noticeDetails(q);a.addAction('حسنًا');await a.presentAlert();return}
  if(q.mode!=='clipboard'&&q.mode!=='auto'){let p=null,failed=false;try{p=read()}catch{failed=true}await widget(p,failed).presentMedium();return}
  let ack;
  try{
