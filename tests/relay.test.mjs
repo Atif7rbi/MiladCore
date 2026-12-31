@@ -75,3 +75,26 @@ test('publisher distinguishes stale and foreign writers and verifies the revisio
  await assert.rejects(publishSnapshot(data,key,async()=>Response.json({error:'OTHER_INSTALLATION'},{status:409})),/بتثبيت آخر/);
  await assert.rejects(publishSnapshot(data,key,async()=>Response.json({rev:now+1})),/لم يؤكد/);
 });
+
+test('the hosted widget cannot cancel or overwrite reminders and cache from the existing preview',async()=>{
+ const hostedSource=source.replace('const SERVER=null;','const SERVER='+JSON.stringify(server)+';')
+  .replace('globalThis.sync=fetchAndReconcile;', 'globalThis.sync=fetchAndReconcile;globalThis.path=path;');
+ const context={FileManager:{local:()=>({joinPath:(dir,name)=>dir+'/'+name,documentsDirectory:()=>'/data'})}};
+ vm.runInNewContext(hostedSource,context);
+ assert.equal(context.path,'/data/milad-host-'+client+'.json');
+ const oldId='milad-app-v1-'+client+'-'+event.id+'-0';
+ const pending=new Map([[oldId,{identifier:oldId,nextTriggerDate:new Date(B.eventTime(event))}]]);
+ let current=snapshot([event],now);
+ const request=()=>({response:{statusCode:200},loadString:async()=>JSON.stringify(current)});
+ const io={
+  pending:async()=>[...pending.values()],
+  remove:async ids=>ids.forEach(id=>pending.delete(id)),
+  schedule:async(id,r)=>pending.set(id,{identifier:id,nextTriggerDate:new Date(r.at),userInfo:{at:r.at,route:2}}),
+  save:async()=>{}
+ };
+ const imported=await context.sync(server,null,io,request,now);
+ assert.ok([...pending.keys()].some(key=>key.startsWith('milad-host-'+client+'-')));
+ current=snapshot([],now+1);
+ await context.sync(server,imported,io,request,now);
+ assert.deepEqual([...pending.keys()],[oldId]);
+});

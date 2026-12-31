@@ -1,8 +1,11 @@
-// Milad companion 0.5 — local bridge v1/v2. Name the Scriptable script "Milad".
+// Milad companion 0.5.1 — use Milad locally and Milad-Hosting for the hosted widget.
 const SERVER=null;
 const MILAD_WEB_URL='';
-const WIDGET_LIMIT=16, LIMIT=32, PREFIX='milad-app-v1-';
-const fm=FileManager.local(), path=fm.joinPath(fm.documentsDirectory(),'milad-app-v1.json');
+const WIDGET_LIMIT=16, LIMIT=32;
+const SCRIPT_NAME=SERVER?'Milad-Hosting':'Milad';
+const storageName=SERVER?'milad-host-'+SERVER.client:'milad-app-v1';
+const PREFIX=storageName+'-';
+const fm=FileManager.local(), path=fm.joinPath(fm.documentsDirectory(),storageName+'.json');
 const allowedThemes=['gold','indigo','emerald'],allowedModes=['both','hijri','gregorian','countdown'];
 function validate(raw){
  if(typeof raw!=='string'||raw.length>8192)throw Error('INVALID_SIZE');
@@ -62,7 +65,7 @@ async function reconcile(p,old,io,now){
  if(verified.length!==desired.size||verified.some(n=>!desired.has(n.identifier)||Math.abs(Number(new Date(n.nextTriggerDate))-desired.get(n.identifier).at)>2000||n.userInfo?.at!==desired.get(n.identifier).at||n.userInfo?.route!==2))throw Error('PENDING_VERIFICATION_FAILED');
  await io.save(JSON.stringify(p));return{v:p.v,client:p.client,rev:p.rev,status:'ok',pending:verified.length};
 }
-const io={pending:()=>Notification.allPending(),remove:ids=>Notification.removePending(ids),schedule:async(id,r)=>{const n=new Notification();n.identifier=id;n.title='ميلاد | تذكير';n.body='لديك موعد شخصي قريب. افتح ميلاد للاطلاع على التفاصيل.';n.sound='default';n.userInfo={at:r.at,route:2};n.openURL='scriptable:///run?scriptName=Milad&mode=notice';n.setTriggerDate(new Date(r.at));await n.schedule();},save:async raw=>{fm.writeString(path,raw);if(fm.readString(path)!==raw)throw Error('SAVE_FAILED')}};
+const io={pending:()=>Notification.allPending(),remove:ids=>Notification.removePending(ids),schedule:async(id,r)=>{const n=new Notification();n.identifier=id;n.title='ميلاد | تذكير';n.body='لديك موعد شخصي قريب. افتح ميلاد للاطلاع على التفاصيل.';n.sound='default';n.userInfo={at:r.at,route:2};n.openURL='scriptable:///run?scriptName='+encodeURIComponent(SCRIPT_NAME)+'&mode=notice';n.setTriggerDate(new Date(r.at));await n.schedule();},save:async raw=>{fm.writeString(path,raw);if(fm.readString(path)!==raw)throw Error('SAVE_FAILED')}};
 async function fetchAndReconcile(server,old,io,makeRequest,now){
  const request=makeRequest(server.url);
  request.timeoutInterval=6;
@@ -90,7 +93,7 @@ async function main(){
  if(config.runsInWidget){const {p,failed}=await updateWidget();Script.setWidget(widget(p,failed));return}
  const q=args.queryParameters||{};
  if(q.mode==='diagnose'){
-  const a=new Alert();a.title='ميلاد 0.5 | فحص الجدولة';
+  const a=new Alert();a.title='ميلاد 0.5.1 | فحص الجدولة';
   try{
    const p=read();
    const pending=(await io.pending()).filter(n=>n.identifier?.startsWith(PREFIX+(p?.client||'')+'-'));
