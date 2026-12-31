@@ -1,3 +1,7 @@
+## Preview 0.5 hosting candidate
+
+This branch includes the corrected Saudi dates and the Scriptable widget improvements from previews 0.4 and 0.4.1. It adds an opt-in same-origin PHP relay. See [hosting setup](hosting/README.md). Validate the PHP integration on the target host and automatic scheduling during an iPhone widget refresh before acceptance. The notes below describe the earlier public baseline.
+
 # MiladCore | ميلاد — public review snapshot
 
 Current baseline: preview 0.3 (2026-12-30). Personal-use, Arabic RTL iPhone-first PWA. This repository is public for code review; the live preview remains private and is separate. No personal calendar data, private hosting configuration, or Library references are included.

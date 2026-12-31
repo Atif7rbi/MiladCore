@@ -1,0 +1,11 @@
+# Milad private reminder relay
+
+Deploy the contents of dist as the HTTPS document root on a dedicated subdomain. The relay is milad-sync.php and requires PHP 8.1+ with JSON support and a local writable filesystem. The current static Sites deployment is independent.
+
+Create a directory outside **all public document roots**, set private permissions, copy config.example.php to config.php in that directory, and generate two distinct random 32-byte hex keys on the host. Configure MILAD_PRIVATE_DIR in the PHP request environment as its absolute path. PHP must be able to write inside that directory. Keep the keys and generated data out of source control, access logs and web downloads. Leave display_errors disabled on the host. The endpoint takes the write key for PUT and the read key for GET in the X-Milad-Key header. No CORS or cron is required.
+
+Use the installed PWA for pairing and future edits. In its widget settings, enter the write key and link the server. Enter the read key separately to generate the Scriptable script with the paired installation and endpoint. Replace the script named Milad without changing the widget. Distribute the configured script privately because it contains the read key.
+
+The relay is single-writer by design. A new installation is rejected until the data is deliberately migrated and the old relay association is retired by the owner. Keep the current origin until the user has decided how to preserve their existing local appointments. The service stores only the latest list of dates, reminder instants and IDs, widget settings and a revision. I/O failure on read retains the previous local widget and schedule. Connection recovery retries while the PWA is active or when it next opens. A delayed widget refresh can keep a previous reminder scheduled for longer than intended.
+
+Before the device test, verify HTTPS and the deployed PHP endpoint, including rejection without credentials and with the wrong key, then exercise create/edit/delete and repeat attempts with synthetic records. On iPhone, verify that the iOS widget itself runs the Scriptable pull and schedules, replaces and removes pending notifications without opening Scriptable. Scriptable's diagnostic screen reads pending notifications; delivery is verified separately.

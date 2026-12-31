@@ -7,3 +7,6 @@ node_modules/
 .DS_Store
 *.local
 backup*.json
+
+/milad-private/
+/hosting/config.php

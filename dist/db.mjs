@@ -9,3 +9,6 @@ export const getSettings=()=>execute('settings','readonly',s=>s.get('preferences
 export const saveSettings=p=>execute('settings','readwrite',s=>s.put(p,'preferences'));
 export const getBridge=()=>execute('settings','readonly',s=>s.get('bridge'));
 export const saveBridge=p=>execute('settings','readwrite',s=>s.put(p,'bridge'));
+
+export const getRelay=()=>execute('settings','readonly',s=>s.get('relay'));
+export const saveRelay=value=>execute('settings','readwrite',s=>s.put(value,'relay'));
